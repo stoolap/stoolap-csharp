@@ -174,12 +174,12 @@ while (rows.Read())
 using var insert = db.Prepare("INSERT INTO users VALUES (?, ?, ?, ?)");
 for (int i = 0; i < 1000; i++)
 {
-    insert.Execute(i, $"user{i}", $"user{i}@example.com", 20 + (i % 60));
+    insert.Execute(1000 + i, $"user{i}", $"user{i}@example.com", 20 + (i % 60));
 }
 
 using var select = db.Prepare("SELECT name FROM users WHERE id = ?");
-var r = select.Query(42);
-Console.WriteLine(r[0, 0]);
+var r = select.Query(1042);
+Console.WriteLine(r[0, 0]); // user42
 ```
 
 ### Transactions
@@ -217,7 +217,8 @@ tx.Commit();
 A single `Database` instance is thread-confined. For parallel workloads, call `Clone()` per worker. Clones share the engine (data, indexes, WAL) but each has its own executor and error state:
 
 ```csharp
-using var main = Database.Open("file:///var/data/mydb");
+using var main = Database.Open("file://./mydb");
+main.Execute("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)");
 
 Parallel.For(0, 8, _ =>
 {
