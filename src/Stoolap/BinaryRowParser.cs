@@ -154,7 +154,46 @@ internal static class BinaryRowParser
         return floats;
     }
 
-    public static DateTime NanosToDateTime(long nanos) => DateTime.UnixEpoch.AddTicks(nanos / 100L);
+    /// <summary>
+    /// Nanoseconds since the epoch as a UTC <see cref="DateTime"/>. The digits
+    /// below a 100 ns tick are dropped toward the earlier time, so a time just
+    /// before a second never reads as that second (also before 1970, where
+    /// the count is negative and plain division would round it up).
+    /// </summary>
+    public static DateTime NanosToDateTime(long nanos)
+    {
+        long ticks = nanos / 100L;
+        if (nanos % 100L < 0)
+        {
+            ticks--;
+        }
+        return DateTime.UnixEpoch.AddTicks(ticks);
+    }
+
+    private static readonly string[] TimestampTextFormats =
+    {
+        "yyyy-MM-dd'T'HH:mm:ssK",
+        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
+    };
+
+    /// <summary>
+    /// Reads the RFC 3339 text the engine gives for a TIMESTAMP outside
+    /// 1677-09-21 to 2262-04-11, which the C API cannot carry as i64
+    /// nanoseconds, as a UTC <see cref="DateTime"/>. Throws
+    /// <see cref="InvalidCastException"/> for any other text, and for year 0000,
+    /// which <see cref="DateTime"/> cannot hold.
+    /// </summary>
+    public static DateTime TimestampTextToDateTime(string text)
+    {
+        if (DateTime.TryParseExact(
+                text, TimestampTextFormats, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AdjustToUniversal, out var dt))
+        {
+            return dt;
+        }
+        throw new InvalidCastException(
+            $"Cannot read TEXT '{text}' as a DateTime: it is not an RFC 3339 timestamp in years 0001 to 9999.");
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static uint ReadUInt32(ReadOnlySpan<byte> buf, ref int offset)

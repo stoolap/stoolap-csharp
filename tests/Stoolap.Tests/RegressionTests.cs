@@ -302,13 +302,18 @@ public class RegressionTests
     [InlineData(1600, 1, 1)]
     [InlineData(2300, 1, 1)]
     [InlineData(1, 1, 1)]
-    public void DateTimeParameter_OutsideTimestampRange_Throws(int year, int month, int day)
+    public void DateTimeParameter_OutsideNanosecondRange_StoredWithoutWrapping(int year, int month, int day)
     {
         // Used to wrap around silently: 2300-01-01 was stored as 1715-06-13.
+        // Engine 0.5.2 stores years 0000 to 9999; the driver binds such a
+        // time as text.
         using var db = Database.OpenInMemory();
         db.Execute("CREATE TABLE t (ts TIMESTAMP)");
         var dt = new DateTime(year, month, day, 0, 0, 0, DateTimeKind.Utc);
-        Assert.Throws<ArgumentOutOfRangeException>(() => db.Execute("INSERT INTO t VALUES (?)", dt));
+        db.Execute("INSERT INTO t VALUES (?)", dt);
+        using var rows = db.QueryStream("SELECT ts FROM t");
+        Assert.True(rows.Read());
+        Assert.Equal(dt, rows.GetDateTime(0));
     }
 
     [Fact]
