@@ -70,6 +70,7 @@ stoolap-csharp/
 │   ├── ErrorHandlingTests.cs
 │   ├── TypeRoundTripTests.cs
 │   ├── FastPathTests.cs
+│   ├── TimestampRangeTests.cs
 │   ├── RegressionTests.cs
 │   ├── AdoContractTests.cs
 │   └── AdoTests.cs
@@ -99,7 +100,7 @@ Supported RIDs: `osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`, `win-x64`.
 
 ```bash
 # 1) Build the native binary for the host platform.
-#    Auto-clones stoolap at $STOOLAP_ENGINE_REF (default v0.5.1)
+#    Auto-clones stoolap at $STOOLAP_ENGINE_REF (default v0.5.2)
 #    if no source is found locally.
 ./build/build-native.sh
 
@@ -173,12 +174,12 @@ while (rows.Read())
 using var insert = db.Prepare("INSERT INTO users VALUES (?, ?, ?, ?)");
 for (int i = 0; i < 1000; i++)
 {
-    insert.Execute(i, $"user{i}", $"user{i}@example.com", 20 + (i % 60));
+    insert.Execute(1000 + i, $"user{i}", $"user{i}@example.com", 20 + (i % 60));
 }
 
 using var select = db.Prepare("SELECT name FROM users WHERE id = ?");
-var r = select.Query(42);
-Console.WriteLine(r[0, 0]);
+var r = select.Query(1042);
+Console.WriteLine(r[0, 0]); // user42
 ```
 
 ### Transactions
@@ -216,7 +217,8 @@ tx.Commit();
 A single `Database` instance is thread-confined. For parallel workloads, call `Clone()` per worker. Clones share the engine (data, indexes, WAL) but each has its own executor and error state:
 
 ```csharp
-using var main = Database.Open("file:///var/data/mydb");
+using var main = Database.Open("file://./mydb");
+main.Execute("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)");
 
 Parallel.For(0, 8, _ =>
 {
@@ -305,7 +307,7 @@ The sigil (`@`, `:`, or `$`) is stripped from `ParameterName` during normalizati
 | `double`, `float`, `decimal` | `FLOAT` | `double` |
 | `string` | `TEXT` | `string` |
 | `bool` | `BOOLEAN` | `bool` |
-| `DateTime`, `DateTimeOffset` | `TIMESTAMP` (nanos UTC) | `DateTime` (UTC) |
+| `DateTime`, `DateTimeOffset` | `TIMESTAMP` (nanos UTC; see [Timestamps](#timestamps)) | `DateTime` (UTC) |
 | `string` (JSON) | `JSON` | `string` |
 | `byte[]`, `ReadOnlyMemory<byte>` (packed little-endian f32, length a multiple of 4) | `VECTOR` | `float[]` |
 | `float[]` | `VECTOR` | `float[]` |
@@ -314,7 +316,16 @@ The sigil (`@`, `:`, or `$`) is stripped from `ParameterName` during normalizati
 | `enum` | `INTEGER` (underlying value) | `long` |
 | `char` | `TEXT` | `string` |
 
-Any other parameter type throws `NotSupportedException` rather than being stored in some string form. `ulong` values above `long.MaxValue` throw `OverflowException`, and `DateTime` values outside 1677-09-21 to 2262-04-11 (the range of an i64 nanosecond `TIMESTAMP`) throw `ArgumentOutOfRangeException`.
+Any other parameter type throws `NotSupportedException` rather than being stored in some string form. `ulong` values above `long.MaxValue` throw `OverflowException`.
+
+### Timestamps
+
+The engine stores a `TIMESTAMP` from year 0000 to 9999, but the C API carries one as i64 nanoseconds, which cover only 1677-09-21 to 2262-04-11. Outside that window:
+
+- A `DateTime` parameter is bound as RFC 3339 text (`0001-01-01T00:00:00Z`), which the engine reads into a `TIMESTAMP` column, a comparison with one and `CAST(? AS TIMESTAMP)`. The engine stores digits below a microsecond only from 1680 to 2254 and refuses a far time that has them.
+- A stored value comes back as a TEXT cell holding its RFC 3339 text (`0001-01-01T00:00:00+00:00`). `GetValue`, `Query()` and the ADO.NET `GetValue` return that `string`, and the ADO.NET reader's `GetFieldType` reports `string` when such a value is the first one it sees. `GetDateTime` (on `Rows` and on the ADO.NET reader) parses it into a UTC `DateTime`. A year 0000, which `DateTime` cannot hold, and text that is not a timestamp throw `InvalidCastException`.
+
+A `DateTime` counts 100 ns ticks, so the last two digits of a nanosecond time are dropped on read, always toward the earlier time: `2253-12-31 23:59:59.999999999` reads as `23:59:59.9999999`, never as the next second.
 
 Aggregate results (`SUM`, `AVG` over integer columns) may be returned as `long` or `double` depending on the planner's promotion rules. Use `Convert.ToInt64` / `Convert.ToDouble` on aggregate output.
 
@@ -360,7 +371,7 @@ Aggregate results (`SUM`, `AVG` over integer columns) may be returned as `long` 
 
 ## Testing
 
-xUnit suite across 13 files. Every test runs against both `net8.0` and `net9.0` target frameworks.
+xUnit suite across 14 files. Every test runs against both `net8.0` and `net9.0` target frameworks.
 
 | File | Covers |
 |---|---|
@@ -371,9 +382,10 @@ xUnit suite across 13 files. Every test runs against both `net8.0` and `net9.0` 
 | `CommandAndParameterTests.cs` | command lifecycle, parameter collection, scalar/non-query, errors |
 | `DataReaderTests.cs` | `FieldCount`, getters, `GetValues`, `IsDBNull`, `NextResult`, indexers |
 | `SqlFeatureTests.cs` | aggregates, `GROUP BY`, `HAVING`, `ORDER BY`, joins, CTEs, subqueries |
-| `ErrorHandlingTests.cs` | invalid SQL, disposed objects, transaction lifecycle, null args |
+| `ErrorHandlingTests.cs` | invalid SQL, disposed objects, transaction lifecycle, null args, write conflict, refused commit, NOT NULL messages |
 | `TypeRoundTripTests.cs` | every Stoolap type through binary and streaming paths |
 | `FastPathTests.cs` | one-call queries, column header cache across schema changes, transaction lifetime, engine error messages |
+| `TimestampRangeTests.cs` | TIMESTAMP years 0001 to 9999 through every bind and read path, nanosecond edges without carrying into the next second |
 | `AdoContractTests.cs` | Dapper mapping with NULL-first rows, type look-ahead, connection close and `CloseConnection`, `RecordsAffected`, ordinal/NULL errors, `GetFieldValue`, `GetSchemaTable`, parameter type rules |
 | `AdoTests.cs` | ADO.NET connection lifecycle, reader streaming, transaction rollback |
 | `RegressionTests.cs` | `HasRows` accuracy, `GetFieldType` schema stability before `Read()`, transaction-foreign-connection rejection, transactional `ExecuteReader` streaming |
@@ -400,6 +412,17 @@ catch (StoolapException ex)
 ```
 
 The same exception type flows through the ADO.NET layer, so code that catches `Exception` or `StoolapException` at the top of a request handler works uniformly for both APIs.
+
+`StatusCode` is always `1` (`STOOLAP_ERROR`) for an engine error: the C API gives the message text and no error kind, so the message is the only way to tell errors apart. In engine 0.5.2:
+
+- A write that meets another transaction's write fails with a message that starts `write conflict:`. It may be retried, as may `transaction aborted` and messages that end `retry the statement`.
+- A `Commit()` the engine refuses has already rolled the transaction back; a later `Rollback()` or `Dispose()` does nothing.
+- A NULL in a NOT NULL column fails with `not null constraint failed for column <name>`.
+- A write to a table an open left read-only fails with `table '<name>' is read-only: <reason>`.
+
+## Upgrading to 0.5.2
+
+The 0.5.2 package ships engine 0.5.2. A database directory that engine 0.5.2 has opened no longer opens with engine 0.5.1 or earlier, so copy it before the upgrade if you may need to go back. Several statements that answered NULL or ignored a word now fail: a double-quoted word is always a name, arithmetic, CAST and SUM/AVG refuse values they cannot convert, an unknown PRAGMA or SET is an error, a statement takes exactly as many positional parameters as it has slots, and `KEY` is reserved. See the [engine release notes](https://github.com/stoolap/stoolap/releases/tag/v0.5.2) for the full list. In this driver, a `DateTime` outside 1677-09-21 to 2262-04-11 is now stored instead of refused (see [Timestamps](#timestamps)).
 
 ## Contributing
 

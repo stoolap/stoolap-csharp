@@ -148,11 +148,21 @@ public sealed class Rows : IDisposable
         }
     }
 
+    /// <summary>
+    /// Returns the timestamp at <paramref name="index"/> as a UTC DateTime. A
+    /// TIMESTAMP outside 1677-09-21 to 2262-04-11 arrives as a TEXT cell
+    /// holding its RFC 3339 text, which is parsed; other text throws
+    /// <see cref="InvalidCastException"/>.
+    /// </summary>
     public DateTime GetDateTime(int index)
     {
         EnsureCurrent(index);
-        long nanos = NativeMethods.stoolap_rows_column_timestamp(_handle.DangerousGetHandle(), index);
-        return DateTime.UnixEpoch.AddTicks(nanos / 100L);
+        var raw = _handle.DangerousGetHandle();
+        if ((StoolapType)NativeMethods.stoolap_rows_column_type(raw, index) == StoolapType.Text)
+        {
+            return BinaryRowParser.TimestampTextToDateTime(GetString(index)!);
+        }
+        return BinaryRowParser.NanosToDateTime(NativeMethods.stoolap_rows_column_timestamp(raw, index));
     }
 
     /// <summary>

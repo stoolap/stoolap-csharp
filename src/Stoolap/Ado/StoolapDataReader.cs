@@ -279,7 +279,7 @@ public sealed class StoolapDataReader : DbDataReader
         return v switch
         {
             DateTime dt => dt,
-            long nanos => DateTime.UnixEpoch.AddTicks(nanos / 100L),
+            long nanos => BinaryRowParser.NanosToDateTime(nanos),
             string s when DateTime.TryParse(
                 s, CultureInfo.InvariantCulture,
                 DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var dt) => dt,

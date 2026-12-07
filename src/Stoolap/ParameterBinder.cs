@@ -90,9 +90,9 @@ internal ref struct ParameterBinder
                 return MakeText(s, StoolapType.Text, scratch, scratchSize, ref scratchUsed);
 
             case DateTime dt:
-                return MakeTimestamp(dt);
+                return MakeTimestamp(dt, scratch, scratchSize, ref scratchUsed);
             case DateTimeOffset dto:
-                return MakeTimestamp(dto.UtcDateTime);
+                return MakeTimestamp(dto.UtcDateTime, scratch, scratchSize, ref scratchUsed);
 
             // Stoolap has no byte BLOB type: a byte payload binds as a VECTOR
             // of packed little-endian f32 values, and the engine reads any
@@ -156,18 +156,18 @@ internal ref struct ParameterBinder
         Data = new StoolapValueData { Float64 = v },
     };
 
-    private static StoolapValue MakeTimestamp(DateTime dt)
+    private unsafe StoolapValue MakeTimestamp(DateTime dt, byte* scratch, int scratchSize, ref int scratchUsed)
     {
         var utc = dt.Kind == DateTimeKind.Unspecified
             ? DateTime.SpecifyKind(dt, DateTimeKind.Utc)
             : dt.ToUniversalTime();
         var ticks = (utc - DateTime.UnixEpoch).Ticks; // 100-nanosecond units
-        // i64 nanoseconds cover 1677-09-21 to 2262-04-11; outside that the
-        // multiplication would wrap to a wrong date instead of failing.
+        // A TIMESTAMP parameter is i64 nanoseconds, which cover 1677-09-21 to
+        // 2262-04-11. Outside that the multiplication would wrap, so bind the
+        // time as RFC 3339 text, which the engine reads into a TIMESTAMP.
         if (ticks > long.MaxValue / 100L || ticks < long.MinValue / 100L)
         {
-            throw new ArgumentOutOfRangeException(
-                nameof(dt), dt, "Stoolap TIMESTAMP values must lie between 1677-09-21 and 2262-04-11 (UTC).");
+            return MakeText(FormatTimestampText(utc), StoolapType.Text, scratch, scratchSize, ref scratchUsed);
         }
         var nanos = ticks * 100L;
         return new StoolapValue
@@ -175,6 +175,14 @@ internal ref struct ParameterBinder
             ValueType = (int)StoolapType.Timestamp,
             Data = new StoolapValueData { TimestampNanos = nanos },
         };
+    }
+
+    /// <summary>A UTC time as RFC 3339 text, with the fraction only as long as it needs to be.</summary>
+    private static string FormatTimestampText(DateTime utc)
+    {
+        var text = utc.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff", System.Globalization.CultureInfo.InvariantCulture)
+            .TrimEnd('0').TrimEnd('.');
+        return text + "Z";
     }
 
     private unsafe StoolapValue MakeText(
